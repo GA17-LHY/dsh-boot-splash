@@ -1,6 +1,7 @@
 # boot-splash
 
 自建 DSH **启动画面**插件：开机时叠一段全窗口画面（默认为渐变底），片尾交叉溶解进界面。
+<img src="assets/preview.gif" width="720" alt="启动画面：全窗口动画，片尾交叉溶解进界面">
 
 **为什么自己写**：那款第三方插件（`dsh-boot-animation`）的功能能用，但它的设置卡片在桌面端**永远出不来**，因为它把配置卡挂到了 `plugins.item` —— 那是**官方插件**用的槽位；asar 里 harness 自带的作者文档写明，第三方 **bundle** 的配置应挂 `plugins.bundle.config`（以包名为键）。另外它还有一串会咬人的坑（`tools/` 不在 npm `files` 白名单、`install.ps1` 用本机端口判成败会误回滚、成功日志藏在 `?dshbootdiag=1` 后面、静态 import 缺 peer 即整插件死、卡片从没在真机 GUI 验证过）。本插件把这几点逐个改掉。
 
