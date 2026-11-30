@@ -34,6 +34,14 @@ export const inject = ['webServer']
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const ROUTE = '/plugins/boot-splash'
+/**
+ * **宿主进程的真实启动时刻**（这个模块被求值的那一刻）。
+ * 为什么不用 `BOOT_EVENTS[0].at`：那只是"第一条插件事件"的时刻，比进程启动晚，且会随事件增减而变，
+ * 拿它当"开机时刻"去算窗口，会低估启动间隔、让闸门偶发误判。现在两者都注入，便于对照。
+ */
+const HOST_BOOTED_AT = Date.now()
+/** 本进程已运行多久（毫秒）——面板用它判"这次算不算开机"，不依赖跨进程时钟。 */
+const hostUptimeMs = () => Math.max(0, Date.now() - HOST_BOOTED_AT)
 const DSH_HOME = process.env.DSH_HOME && process.env.DSH_HOME.trim() !== ''
   ? process.env.DSH_HOME.trim()
   : join(homedir(), '.dsh')
@@ -681,11 +689,18 @@ export function apply(ctx) {
     handler: guard('status', async (req, res) => {
       const status = diagnose(ctx)
       const panel = panelSource()
+      // 2026-11-30：把"开机判据"的输入原样暴露出来，事后可直接核对闸门看到的是多少秒
+      const gate = {
+        hostBootedAt: HOST_BOOTED_AT,
+        hostFirstEventAt: BOOT_EVENTS.length > 0 ? BOOT_EVENTS[0].at : null,
+        uptimeMs: hostUptimeMs(),
+      }
       sendJson(res, 200, {
         ...status,
         panelReadable: panel.text.length > 0,
         injected: status.effective.enabled,
         routePrefix: ROUTE,
+        gate,
       })
     }),
   }), 'boot-splash: status route')
@@ -864,6 +879,9 @@ export function apply(ctx) {
         // 宿主侧的启动事件（绝对时刻）——面板据此把两侧事件排进同一条时间轴
         bootEvents: BOOT_EVENTS.slice(),
         hostStartedAt: BOOT_EVENTS.length > 0 ? BOOT_EVENTS[0].at : Date.now(),
+        // 2026-11-30 新增：精确的进程启动时刻 + 到注入这一刻的实测间隔，供面板判"是不是开机"并进诊断
+        hostBootedAt: HOST_BOOTED_AT,
+        hostUptimeMs: hostUptimeMs(),
         manifest: `${ROUTE}/clips.json`,
         route: ROUTE,
         problems: [...cfg.problems, ...listed.problems],

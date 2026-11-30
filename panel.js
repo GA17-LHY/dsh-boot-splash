@@ -47,8 +47,23 @@
   var COVER_TITLEBAR = cfg.coverTitlebar !== false
   /** 是否让那三个原生窗口按钮在开机期间变透明（best-effort，见 build() 里的说明）。 */
   var HIDE_CAPTION = cfg.hideCaptionButtons !== false
-  /** 页面在宿主启动后多久内加载才算"这一次开机"（毫秒）。宿主起得来 + 渲染 index 远小于这个数。 */
-  var START_WINDOW_MS = 20000
+  /**
+   * 页面在宿主启动后多久内加载才算"这一次开机"（毫秒）。
+   *
+   * ⚠ 2026-11-30 的教训：这条 20 秒窗口曾让**开机画面完全不出现**（用户报"根本不显示面板，直接进入"）。
+   * 原因很简单——这个数是我"觉得应该够"设的，而宿主冷启动 + 30 多个 bundle 的初始化很容易超过它。
+   * 所以现在**不再拿它当主要判据**，只有拿不到进程启动时刻时才退回用它（且放宽到 2 分钟）。
+   */
+  var START_WINDOW_MS = 120000
+  /**
+   * 更可靠的判据：宿主进程**刚启动**（uptime 小于这个数）就算"这一次开机"。
+   * 用它代替跨进程时钟窗口——不依赖两边的时钟原点，也不随 bundle 数量漂移。
+   * 打开应用必然在启动后几秒内；而 F5 / 切皮肤通常发生在开机很久之后。
+   */
+  var START_UPTIME_MS = 120000
+  /** 宿主进程的真实启动时刻与"到注入这一刻的实测间隔"（宿主注入；0 = 拿不到）。 */
+  var HOST_BOOTED_AT = typeof cfg.hostBootedAt === 'number' && cfg.hostBootedAt > 0 ? cfg.hostBootedAt : 0
+  var HOST_UPTIME_MS = typeof cfg.hostUptimeMs === 'number' && cfg.hostUptimeMs >= 0 ? cfg.hostUptimeMs : -1
   /** 宿主进程的启动时刻（宿主注入）；0 = 拿不到 ⇒ 不拦。 */
   var HOST_STARTED_AT = typeof cfg.hostStartedAt === 'number' && cfg.hostStartedAt > 0 ? cfg.hostStartedAt : 0
 
@@ -59,8 +74,26 @@
    */
   function isAppStartLoad() {
     if (!ONLY_ON_APP_START) return true
+    // 首选：进程刚启动（不依赖跨进程时钟，也不随启动耗时漂移）
+    if (HOST_UPTIME_MS >= 0) return HOST_UPTIME_MS <= START_UPTIME_MS
+    // 退路：拿不到 uptime 时才用时钟差（两边时钟若不同源，这里会偏，所以窗口放得很宽）
     if (HOST_STARTED_AT <= 0) return true
     return Date.now() - HOST_STARTED_AT <= START_WINDOW_MS
+  }
+  /**
+   * 这次判据到底看到了什么（写进 /status.json 与页面上的诊断，事后可核对）。
+   * 教训：闸门一旦判错，面板**静默不出现**，没有任何迹象；所以必须让它留下证据。
+   */
+  /** 等客户端报到的上限：超过它，只要主干有内容就当已就绪（不让插件加载失败把人卡住）。 */
+  var CLIENT_READY_TIMEOUT = 8000
+  var GATE_INFO = {
+    onlyOnAppStart: ONLY_ON_APP_START,
+    mode: HOST_UPTIME_MS >= 0 ? 'uptime' : (HOST_STARTED_AT > 0 ? 'clock' : 'open'),
+    uptimeMs: HOST_UPTIME_MS,
+    hostBootedAt: HOST_BOOTED_AT,
+    hostStartedAt: HOST_STARTED_AT,
+    windowMs: HOST_UPTIME_MS >= 0 ? START_UPTIME_MS : START_WINDOW_MS,
+    shown: false,
   }
   /** 词标字号：>0 用指定像素；0 = 按列宽自动适配（默认）。 */
   var WM_SIZE = typeof cfg.wordmarkSize === 'number' && cfg.wordmarkSize >= 0 && cfg.wordmarkSize <= 40 ? cfg.wordmarkSize : 0
@@ -89,7 +122,7 @@
 
   var state = {
     clipDone: false,
-    ready: false,          // 外壳（客户端插件）回来报到了
+    ready: false,          // 外壳（客户端插件）回来报到了（或主干已被观测到渲染出来）
     leaving: false,
     entered: false,
     revealed: false,
@@ -372,8 +405,37 @@
       if (S.artShown < S.art.length) { setHint('正在绘制词标…'); return }
       if (S.artDoneAt > 0 && Date.now() - S.artDoneAt < ART_HOLD) { setHint('正在进入…'); return }
     }
-    if (!state.ready) { setHint('启动较慢，就绪后自动进入（点一下可立即进入）'); return }
+    // ⚠ 顺序要紧：**失败项必须排在"等报到"之前**。否则插件加载失败时既不报到、又有失败项，
+    // 会被下面这条拦住，只能干等到绝对上限（holdMs + 20s）——和"失败要看得见"的原意相反。
+    if (!state.ready) {
+      if (S && S.failures.length > 0) { setHint('启动有失败项 · 读完后点一下进入'); return }
+      if (!mainMounted()) { setHint('启动较慢，就绪后自动进入（点一下可立即进入）'); return }
+      // 主干确实画出来了：就当"外壳就绪"（插件没被激活也不会把人卡在这里）
+      state.ready = true
+      statusPush(Date.now(), 'renderer', '外壳就绪（观测到主干已渲染，未收到插件报到）')
+    }
     enter()
+  }
+
+  /**
+   * 主干是否已经真的画出来了 —— 用作"外壳就绪"的**兜底判据**（2026-11-30）。
+   *
+   * 为什么需要它：原来只认 `client.js` 调的 `clientReady()`。可那一步发生在插件 `apply()` 里，
+   * **插件没被激活 / 加载失败时永远不会到达** ⇒ 面板就一直停在"等待外壳就绪"，熬到硬上限才进。
+   * 判据都取"宿主自己的 DOM"，且只读不写；任何一步拿不到就返回 false（宁可多等，也不误判已就绪）。
+   */
+  function mainMounted() {
+    try {
+      var doc = document
+      // 外壳启动页还在 ⇒ 主干肯定还没挂载
+      if (doc.querySelector('[data-dsh-boot]')) return false
+      // 超时兜底：报到迟迟不来，说明插件多半没激活
+      if (CLIENT_READY_TIMEOUT > 0 && Date.now() - START_AT >= CLIENT_READY_TIMEOUT) return true
+      // 兜底一：React 根挂上了内容（.frame 或 #root 有子元素）
+      var host = doc.querySelector('.frame') || doc.getElementById('root')
+      if (host && host.children && host.children.length > 0) return true
+      return false
+    } catch (e) { return false }
   }
 
   function enter() {
@@ -855,7 +917,14 @@
   /** 把 shell 启动页的进度弧换算成比例：arc = 72 + 比例×216（外壳 bundle 里就是这么 setProperty 的）。 */
   function shellArc() {
     try {
-      var sp = document.querySelector('[data-dsh-boot-spinner]')
+      /**
+       * ⚠ 属性名踩过一次坑（2026-11-30）：宿主源码是 `this.spinner.dataset.dshBootSpinner = ''`，
+       * 序列化出来是 **`dsh-boot-spinner`（全连字符）**；并没有 `data-dsh-boot-spinner` 这个属性。
+       * 所以这里两种写法都试一遍，任何一个命中都用。
+       */
+      var sp = document.querySelector('[dsh-boot-spinner]') ||
+        document.querySelector('[data-dsh-boot-spinner]') ||
+        document.querySelector('[data-dshbootspinner]')
       if (!sp) return null
       var raw = sp.style.getPropertyValue('--dsh-boot-arc') ||
         (globalThis.getComputedStyle ? getComputedStyle(sp).getPropertyValue('--dsh-boot-arc') : '')
@@ -1152,6 +1221,7 @@
   /* -------------------------------------------------------------- 对外接口 */
 
   globalThis.__BOOT_SPLASH__ = {
+    gate: function () { return GATE_INFO },
     clientReady: function () {
       state.ready = true
       statusPush(Date.now(), 'renderer', '外壳就绪（客户端插件报到）')
@@ -1163,6 +1233,10 @@
       return {
         mode: MODE, fadeMs: FADE, holdMs: HOLD,
         ready: state.ready, clipDone: state.clipDone, revealed: state.revealed,
+        // 排查用：外壳激活进度（读不到就是 null）与"启动页是否出现过"——
+        // 之前只能靠肉眼判断"进度那行是不是一直不确定"，现在可被断言
+        arc: S ? shellArc() : null,
+        shellSeen: S ? S.shellSeen === true : false,
         entered: state.entered, hint: state.hint, problems: PROBLEMS.slice(),
         clip: nodes.video ? (nodes.video.currentSrc || '').split('?')[0] : null,
       }
@@ -1186,7 +1260,8 @@
    * 否则会出现"盖住界面却不启动"的僵尸层（比不显示更糟）。
    * 想要恢复旧行为（便于反复预览配置）把 `onlyOnAppStart` 设为 false。
    */
-  if (!isAppStartLoad()) {
+  GATE_INFO.shown = isAppStartLoad()
+  if (!GATE_INFO.shown) {
     // ⚠ 覆盖层是**类** `.boot-splash`，**没有这个 id** —— 我第一版用 getElementById 删，
     // 结果删不掉，留下一个"只建了壳、不更新、也永不进入"的僵尸层盖住整个界面（用户实测就是这个）。
     // 所以这里用 querySelector，并且把两种写法都留着：id 是历史误写，类才是真的。
