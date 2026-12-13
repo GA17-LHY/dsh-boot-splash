@@ -10,6 +10,7 @@
 
 | 版本 | 日期 | 要点 |
 |---|---|---|
+| `0.6.3` | 2026-12-14 | **适配 DSH 0.3.0-rc.1**。升级后插件未被加载的真因是 **profile 的 `dsh.profile.bundles` 清单里丢了 `boot-splash` 这一行**（依赖仍在 `dependencies`），代码本身没有破坏性变化：`inject: [webServer]`、`register({kind,path,handler})`、`webserver/index-inject`、`IndexInjection` 种类、`settings.section` / `plugins.bundle.config` 插槽、`[data-dsh-boot]`、`--dsh-windows-titlebar-height`、`--dsw-specific-sidebar-fill` 全部照旧。⚠ 0.3.0 起 web 路由**默认 `auth: required`**（浏览器用 Cookie 认证）⇒ 裸请求会得 401，页面内 fetch 与 `<video>` 正常。本次同时补上 **`engines.dsh: ^0.3.0-rc.1`** 声明，让宿主能按版本校验 |
 | `0.6.2` | 2026-11-30 | **修复：冷启动时开机画面完全不出现**。开机判据从「注入时刻 − 开机时刻 ≤ 20 秒」改为**同进程 uptime ≤ 120 秒**（宿主新增 `hostBootedAt` / `hostUptimeMs` 注入，`/status.json` 新增 `gate` 便于核对）；外壳就绪新增 `mainMounted()` 兜底（插件未报到但主干已渲染也算就绪，`CLIENT_READY_TIMEOUT` 8 秒）；进度选择器兼容宿主真实的 `dsh-boot-spinner` 属性；`status()` 新增 `arc` / `shellSeen` 便于排查 |
 | `0.6.1` | 2026-10-12 | 行为与 UI 打磨：**「最长等待」到点直接进入**（方案 A，成为唯一权威 —— 此前那条死线依赖 `maybeEnter()` 被调用、回放未追平时不执行）＋ **`delayMs` 接进设置页**（标签 / 输入行 / 保存载荷；此前只能改配置文件）＋ 删掉画面上的「开声音」按钮与其提示文案 ＋ 设置页顶部说明改为**加粗「启动动画」**＋ `host` 那条路由提示不再写死条数 ＋ 表头去掉「（行首时刻为实测）」 |
 | `0.6.0` | 2026-10-11 | **开机画面铺满整个窗口**（`coverTitlebar`，不再让出 Windows 标题栏那一条）＋**让右上三个原生窗口按钮在开机期间变透明**（`hideCaptionButtons`：注入一条只命中宿主取色探针的 CSS 规则，把它的两个变量覆盖成透明；best-effort，失效无副作用）。标题栏那条带子的底色与"是否藏按钮"成对联动（藏 ⇒ 透明，画面透上来；不藏 ⇒ 与按钮同色）。对应测试：harness `[N]` |
